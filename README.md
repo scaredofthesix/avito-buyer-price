@@ -4,7 +4,7 @@
 
 **Результат: 0.92437 на Stepik** (Goods 0.964, Transport 0.958, Realty 0.934, Services 0.841).
 
-Решение запускается одной командой `python run_solution.py`. Разбор по шагам — в ноутбуке `avito.ipynb`.
+Решение запускается одной командой `python run_solution.py`. Разбор по шагам — в ноутбуке `avito.ipynb`. Дообученные адаптеры Qwen: [fold0](https://huggingface.co/SCAREDOFTHESIX/qwen3-4b-avito-price-fold0), [fold1](https://huggingface.co/SCAREDOFTHESIX/qwen3-4b-avito-price-fold1).
 
 ## Как менялся результат
 
@@ -113,6 +113,18 @@
 
 После ранкеров появляется запасной ответ без LLM: `artifacts/run/answer_no_llm.csv`. В конце пишется `answer.csv` и проверяется его формат. Скрипт пропускает шаги, результат которых уже есть, а обучение Qwen сохраняется каждые 50 шагов, так что прерванный прогон продолжается с места остановки. Веса смеси, пороги и оценки сохраняются в `artifacts/run/report.json`, ошибки на val — в `artifacts/run/val_errors.csv`.
 
-Если не хватает видеопамяти, уменьшите размер пачки: `--llm-token-budget 1024`. Готовые адаптеры Qwen можно передать вместо обучения: `--llm-adapters <фолд 0> <фолд 1>`.
+Если не хватает видеопамяти, уменьшите размер пачки: `--llm-token-budget 1024`.
+
+### Быстрый запуск без обучения Qwen
+
+Адаптеры, которые дали отправленный ответ, лежат на Hugging Face:
+
+- [SCAREDOFTHESIX/qwen3-4b-avito-price-fold0](https://huggingface.co/SCAREDOFTHESIX/qwen3-4b-avito-price-fold0) — обучен на train и половине 0 val;
+- [SCAREDOFTHESIX/qwen3-4b-avito-price-fold1](https://huggingface.co/SCAREDOFTHESIX/qwen3-4b-avito-price-fold1) — обучен на train и половине 1 val.
+
+Скрипт скачает их сам вместе с базовой моделью Qwen3-4B-Instruct-2507, обучит только быстрые модели и посчитает предсказания Qwen. Это около 1.5 часа вместо 6:
+```bash
+python run_solution.py --work-dir artifacts/run --llm-adapters SCAREDOFTHESIX/qwen3-4b-avito-price-fold0 SCAREDOFTHESIX/qwen3-4b-avito-price-fold1
+```
 
 Обучение на GPU не детерминировано до бита, поэтому повторный прогон может дать немного другой `answer.csv`.
