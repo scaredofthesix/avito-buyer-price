@@ -1,10 +1,8 @@
 /data/
 /artifacts/
 /models/
-/previous_solution/
 *.csv
 *.zip
-*.gguf
 *.npy
 *.log
 .venv/
