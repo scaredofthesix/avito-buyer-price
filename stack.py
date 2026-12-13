@@ -125,9 +125,7 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--scores", type=Path, action="append", required=True)
     parser.add_argument("--output", type=Path, default=Path("answer.csv"))
-    parser.add_argument("--validation-output", type=Path)
     parser.add_argument("--probability-dir", type=Path)
-    parser.add_argument("--include-val-in-final", action="store_true")
     args = parser.parse_args()
 
     train = list(dict.fromkeys(read_chats(args.data_dir / "train.csv", labeled=True)))
@@ -176,9 +174,6 @@ def main():
         chats["tune"], thresholds, prefer_maximum,
     )
     print_metric("Stacked model on tune", chats["tune"], tune_predictions)
-    if args.probability_dir:
-        args.probability_dir.mkdir(parents=True, exist_ok=True)
-        np.save(args.probability_dir / "tune.npy", tune_combined)
     model = train_meta(tuning, targets, weights)
     val_stacked = model.predict_proba(meta["val"][0])[:, 1]
     test_stacked = model.predict_proba(meta["test"][0])[:, 1]
@@ -188,27 +183,6 @@ def main():
         chats["val"], thresholds, prefer_maximum,
     )
     print_metric("Stacked model on val", chats["val"], val_predictions)
-    if args.validation_output:
-        write_predictions(args.validation_output, chats["val"], val_predictions)
-
-    if args.include_val_in_final:
-        val_features, val_targets, val_owners = meta["val"]
-        val_chat_weights = np.asarray([1.8 if chat.vertical == "Services" else 1.0 for chat in chats["val"]])
-        val_weights = val_chat_weights[val_owners] / np.sqrt(np.bincount(val_owners)[val_owners])
-        final_model = train_meta(
-            np.concatenate((tuning, val_features)),
-            np.concatenate((targets, val_targets)),
-            np.concatenate((weights, val_weights)),
-        )
-        test_stacked = final_model.predict_proba(meta["test"][0])[:, 1]
-        combined_chats = chats["tune"] + chats["val"]
-        combined_groups = groups["tune"] + groups["val"]
-        combined_flat = np.concatenate((tune_combined, val_combined))
-        _, thresholds, prefer_maximum = calibrate(
-            combined_chats, combined_groups, unpack_scores(combined_flat, combined_groups),
-        )
-        print(f"Final calibration on train+val: thresholds={thresholds}, "
-              f"prefer_maximum={prefer_maximum}", flush=True)
 
     test_combined = mixer * test_stacked + (1 - mixer) * np.mean(raw_scores["test"], axis=0)
     test_predictions = make_predictions(
@@ -217,6 +191,7 @@ def main():
     )
     write_predictions(args.output, chats["test"], test_predictions)
     if args.probability_dir:
+        args.probability_dir.mkdir(parents=True, exist_ok=True)
         np.save(args.probability_dir / "val.npy", val_combined)
         np.save(args.probability_dir / "test.npy", test_combined)
 

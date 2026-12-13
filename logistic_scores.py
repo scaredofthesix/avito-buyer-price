@@ -16,7 +16,6 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--output", type=Path, default=Path("answer.csv"))
-    parser.add_argument("--validation-output", type=Path)
     parser.add_argument("--probability-dir", type=Path, required=True)
     args = parser.parse_args()
     train = list(dict.fromkeys(read_chats(args.data_dir / "train.csv", labeled=True)))
@@ -44,8 +43,6 @@ def main():
         )
         if name != "test":
             print_metric(f"Logistic model on {name}", chats[name], predictions)
-        if name == "val" and args.validation_output:
-            write_predictions(args.validation_output, chats[name], predictions)
         if name == "test":
             write_predictions(args.output, chats[name], predictions)
 

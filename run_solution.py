@@ -66,7 +66,7 @@ def main():
             for fold in (0, 1):
                 directory = work / f"bge-{seed}-f{fold}"
                 run("dialogue_ranker.py", *data, "--encoder", args.encoder, "--run-dir", directory,
-                    "--epochs", "2", "--export-epoch", "2", "--length", length, "--seed", seed + fold,
+                    "--epochs", "2", "--length", length, "--seed", seed + fold,
                     "--trainable-layers", layers, "--token-budget", "3000", "--val-fold", fold,
                     done=directory / "test.npy")
                 folds[fold].append(str(directory))
@@ -90,13 +90,13 @@ def main():
                 name = f"llm-f{fold}" if seed == 11 else f"llm-s{seed}-f{fold}"
                 directory = work / name
                 options = ["--model", args.llm, "--run-dir", directory, "--token-budget", args.llm_token_budget,
-                           "--seed", seed]
+                           "--seed", seed, "--val-fold", fold]
                 if not args.llm_no_4bit:
                     options.append("--load-4bit")
                 if args.llm_adapters:
                     options += ["--adapter", args.llm_adapters[fold], "--skip-train"]
                 else:
-                    options += ["--val-fold", fold, "--epochs", args.llm_epochs]
+                    options += ["--epochs", args.llm_epochs]
                 run("llm_scorer.py", *data, *options, done=directory / "test.npy")
                 folds[fold].append(str(directory))
         models.append("llm=" + "+".join(folds[0]) + "," + "+".join(folds[1]))

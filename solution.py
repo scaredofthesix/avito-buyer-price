@@ -1,6 +1,5 @@
-"""Train, evaluate and export buyer-price predictions."""
+"""Data loading, price candidates with their features, the metric and CSV export."""
 
-import argparse
 import csv
 import hashlib
 import json
@@ -259,18 +258,6 @@ def make_predictions(groups, scores, chats, thresholds, prefer_maximum):
     return predictions
 
 
-def rule_predictions(groups):
-    predictions = []
-    for items in groups:
-        eligible = [item for item in items if item.rule_score >= 2.4]
-        best_by_offset = {}
-        for item in sorted(eligible, key=lambda item: item.rule_score, reverse=True):
-            best_by_offset.setdefault((item.reply, item.offset), item)
-        best = max(best_by_offset.values(), key=lambda item: (item.amount, item.rule_score), default=None)
-        predictions.append(best.raw if best else NONE)
-    return predictions
-
-
 def metric(chats, predictions):
     if len(chats) != len(predictions):
         raise ValueError("Prediction count differs from chat count")
@@ -285,18 +272,6 @@ def metric(chats, predictions):
         denominator = tally["P"] + tally["T"]
         results[vertical] = 2 * tally["C"] / denominator if denominator else 0.0
     return results, sum(results.values()) / len(results)
-
-
-def tune_decoder(chats, groups, scores):
-    best = None
-    for prefer_maximum in (False, True):
-        for threshold in np.arange(0.20, 0.71, 0.05):
-            thresholds = dict.fromkeys(VERTICALS, float(threshold))
-            predictions = make_predictions(groups, scores, chats, thresholds, prefer_maximum)
-            _, macro = metric(chats, predictions)
-            if best is None or macro > best[0]:
-                best = (macro, thresholds, prefer_maximum)
-    return best
 
 
 def candidate_recall(chats, groups):
@@ -349,59 +324,3 @@ def write_predictions(path, chats, predictions):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-dir", type=Path, default=Path("data"))
-    parser.add_argument("--output", type=Path, default=Path("answer.csv"))
-    parser.add_argument("--validation-output", type=Path)
-    parser.add_argument("--evaluate-only", action="store_true")
-    args = parser.parse_args()
-
-    train = list(dict.fromkeys(read_chats(args.data_dir / "train.csv", labeled=True)))
-    val = read_chats(args.data_dir / "val.csv", labeled=True)
-    train_ids = {chat.chat_id for chat in train}
-    if train_ids.intersection(chat.chat_id for chat in val):
-        raise ValueError("Training and validation chat IDs overlap")
-
-    print("Extracting candidates", flush=True)
-    train_groups = [candidate_items(chat) for chat in train]
-    val_groups = [candidate_items(chat) for chat in val]
-    print(f"Candidates with an exact validation match: {candidate_recall(val, val_groups)}", flush=True)
-    rules = rule_predictions(val_groups)
-    print_metric("Rules on val", val, rules)
-
-    fit = [(chat, items) for chat, items in zip(train, train_groups) if not tune_fold(chat.chat_id)]
-    tune = [(chat, items) for chat, items in zip(train, train_groups) if tune_fold(chat.chat_id)]
-    fit_chats, fit_groups = zip(*fit)
-    tune_chats, tune_groups = zip(*tune)
-    model = PriceModel()
-    print("Fitting model for decoder selection", flush=True)
-    model.fit(fit_chats, fit_groups)
-    result, thresholds, prefer_maximum = tune_decoder(tune_chats, tune_groups, model.scores(tune_groups))
-    print(f"Decoder selection: macro-F1={result:.4f}, threshold={thresholds['Goods']:.2f}, "
-          f"prefer_maximum={prefer_maximum}", flush=True)
-
-    print("Fitting final model", flush=True)
-    model = PriceModel()
-    model.fit(train, train_groups)
-    val_predictions = make_predictions(val_groups, model.scores(val_groups), val, thresholds, prefer_maximum)
-    print_metric("Model on val", val, val_predictions)
-    if args.validation_output:
-        write_predictions(args.validation_output, val, val_predictions)
-        write_predictions(args.validation_output.with_name("rules.csv"), val, rules)
-    if args.evaluate_only:
-        return
-
-    test = read_chats(args.data_dir / "test.csv", labeled=False)
-    if (train_ids | {chat.chat_id for chat in val}).intersection(chat.chat_id for chat in test):
-        raise ValueError("Test chat IDs overlap with the labeled splits")
-    test_groups = [candidate_items(chat) for chat in test]
-    predictions = make_predictions(test_groups, model.scores(test_groups), test, thresholds, prefer_maximum)
-    write_predictions(args.output, test, predictions)
-    print(f"Wrote {len(test)} rows to {args.output}", flush=True)
-
-
-if __name__ == "__main__":
-    main()

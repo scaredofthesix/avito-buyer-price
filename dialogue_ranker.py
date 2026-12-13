@@ -12,12 +12,9 @@ import torch
 from torch import nn
 from transformers import AutoModel, AutoTokenizer
 
-from solution import (
-    NONE, VERTICALS, candidate_items, print_metric, read_chats, tune_fold, val_fold, write_predictions,
-)
+from solution import NONE, VERTICALS, candidate_items, read_chats, tune_fold, val_fold
 
 
-MODEL_ID = "sberbank-ai/ruElectra-medium"
 NAMES = {"Goods": "товары", "Transport": "транспорт", "Realty": "недвижимость", "Services": "услуги"}
 FEATURES = (
     "value", "original_value", "is_max", "distance_from_max", "num_digits", "length",
@@ -223,25 +220,18 @@ def tune_thresholds(chats, selected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
-    parser.add_argument("--encoder", default=MODEL_ID)
+    parser.add_argument("--encoder", default="models/USER-bge-m3")
     parser.add_argument("--run-dir", type=Path, required=True)
-    parser.add_argument("--epochs", type=int, default=4)
-    parser.add_argument("--export-epoch", type=int)
-    parser.add_argument("--length", type=int, default=256)
-    parser.add_argument("--seed", type=int, default=73)
-    parser.add_argument("--trainable-layers", type=int)
-    parser.add_argument("--token-budget", type=int, default=3800)
-    parser.add_argument("--include-val", action="store_true",
-                        help="also fit on val.csv; validation scores become in-sample")
-    parser.add_argument("--val-fold", type=int, choices=(0, 1),
+    parser.add_argument("--val-fold", type=int, choices=(0, 1), required=True,
                         help="fit on all of train.csv plus this half of val.csv (see cv.py)")
+    parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--length", type=int, default=256, help="tokens per window")
+    parser.add_argument("--seed", type=int, default=73)
+    parser.add_argument("--trainable-layers", type=int, help="fine-tune only the top N encoder layers")
+    parser.add_argument("--token-budget", type=int, default=3000, help="tokens per batch")
     args = parser.parse_args()
-    if args.export_epoch is not None and not 1 <= args.export_epoch <= args.epochs:
-        parser.error("--export-epoch must be between 1 and --epochs")
     if args.trainable_layers is not None and args.trainable_layers < 1:
         parser.error("--trainable-layers must be positive")
-    if args.val_fold is not None and (args.include_val or args.export_epoch is None):
-        parser.error("--val-fold needs --export-epoch and excludes --include-val")
     args.run_dir.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
     torch.set_num_threads(4)
@@ -259,27 +249,22 @@ def main():
     for name, split in chats.items():
         data[name] = [encode(chat, tokenizer, args.length) for chat in split]
         print(f"{name}: {len(split)} dialogues, {sum(len(e.windows) for e in data[name])} windows", flush=True)
+
+    # All of train plus one half of val; dialogues whose answer is not among the candidates are skipped.
     usable = lambda e: e.windows and (not e.positive or any(e.labels))
-    fit = [e for e in data["fit"] if usable(e)]
-    if args.val_fold is not None:
-        fit += [e for e in data["tune"] if usable(e)]
-        fit += [e for chat, e in zip(chats["val"], data["val"]) if usable(e) and val_fold(chat.chat_id) == args.val_fold]
-        print(f"fit with all train + val half {args.val_fold}: {len(fit)} dialogues", flush=True)
-    if args.include_val:
-        fit += [e for e in data["tune"] if e.windows and (not e.positive or any(e.labels))]
-        fit += [e for e in data["val"] if e.windows and (not e.positive or any(e.labels))]
-        print(f"fit with tune+val: {len(fit)} dialogues", flush=True)
+    fit = [e for e in data["fit"] + data["tune"] if usable(e)]
+    fit += [e for chat, e in zip(chats["val"], data["val"]) if usable(e) and val_fold(chat.chat_id) == args.val_fold]
+    print(f"fit with all train + val half {args.val_fold}: {len(fit)} dialogues", flush=True)
+
     model = DialogueRanker(args.encoder, args.trainable_layers).to(device)
     opt = torch.optim.AdamW([
         {"params": [p for p in model.encoder.parameters() if p.requires_grad], "lr": 2.5e-5},
         {"params": model.scorer.parameters(), "lr": 3e-4},
     ], weight_decay=0.01)
-    # Decay the learning rate over the epochs that are actually trained and exported.
-    total_steps = len(batches(fit, args.token_budget)) * (args.export_epoch or args.epochs)
+    total_steps = len(batches(fit, args.token_budget)) * args.epochs
     schedule = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda i: min(1.0, (i + 1) / 40) * max(0.10, 1 - i / total_steps),
     )
-    best = -1.0
     for epoch in range(args.epochs):
         model.train()
         epoch_batches = batches(fit, args.token_budget, rng)
@@ -295,40 +280,17 @@ def main():
             schedule.step()
             if step % 150 == 0:
                 print(f"epoch {epoch + 1}: batch {step}/{len(epoch_batches)}", flush=True)
-        evaluation_budget = min(6000, 2 * args.token_budget)
-        if args.val_fold is not None:
-            if epoch + 1 < args.export_epoch:
-                continue
-            # The tune part was trained on; save val and test and report the held-out half of val.
-            held = [i for i, chat in enumerate(chats["val"]) if val_fold(chat.chat_id) != args.val_fold]
-            for name in ("val", "test"):
-                logits = predict(model, data[name], tokenizer, device, evaluation_budget)
-                np.save(args.run_dir / f"{name}.npy", np.concatenate(logits))
-                if name == "val":
-                    selected = choices([data[name][i] for i in held], [logits[i] for i in held])
-                    score, _ = tune_thresholds([chats[name][i] for i in held], selected)
-                    print(f"held-out val half: macro-F1={score:.5f} (thresholds tuned on it)", flush=True)
-            break
-        raw = predict(model, data["tune"], tokenizer, device, evaluation_budget)
-        score, thresholds = tune_thresholds(chats["tune"], choices(data["tune"], raw))
-        print(f"epoch {epoch + 1}: internal macro-F1={score:.5f}", flush=True)
-        if args.export_epoch is not None and epoch + 1 != args.export_epoch:
-            continue
-        if args.export_epoch is None and score <= best:
-            continue
-        best = score
-        for name in ("tune", "val", "test"):
-            logits = raw if name == "tune" else predict(model, data[name], tokenizer, device, evaluation_budget)
-            np.save(args.run_dir / f"{name}.npy", np.concatenate(logits))
-            selected = choices(data[name], logits)
-            predictions = [guess if p >= thresholds[chat.vertical] else NONE
-                           for chat, (guess, p) in zip(chats[name], selected, strict=True)]
-            if name == "val":
-                print_metric("Dialogue ranker on val", chats[name], predictions)
-            if name != "tune":
-                write_predictions(args.run_dir / ("answer.csv" if name == "test" else "val.csv"), chats[name], predictions)
-        if args.export_epoch is not None:
-            break
+
+    # Save scores for val and test; report the half of val the model did not see.
+    evaluation_budget = min(6000, 2 * args.token_budget)
+    held = [i for i, chat in enumerate(chats["val"]) if val_fold(chat.chat_id) != args.val_fold]
+    for name in ("val", "test"):
+        logits = predict(model, data[name], tokenizer, device, evaluation_budget)
+        np.save(args.run_dir / f"{name}.npy", np.concatenate(logits))
+        if name == "val":
+            selected = choices([data[name][i] for i in held], [logits[i] for i in held])
+            score, _ = tune_thresholds([chats[name][i] for i in held], selected)
+            print(f"held-out val half: macro-F1={score:.5f} (thresholds tuned on it)", flush=True)
 
 
 if __name__ == "__main__":

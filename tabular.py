@@ -171,7 +171,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--output", type=Path, default=Path("answer.csv"))
-    parser.add_argument("--validation-output", type=Path)
     parser.add_argument("--probability-dir", type=Path)
     args = parser.parse_args()
     train = list(dict.fromkeys(read_chats(args.data_dir / "train.csv", labeled=True)))
@@ -192,7 +191,7 @@ def main():
     print(f"Tuning macro-F1={score:.4f}, thresholds={thresholds}, prefer_maximum={prefer_maximum}", flush=True)
     for name, chats, groups, output in (
         ("tune", tune, tune_groups, None),
-        ("val", val, val_groups, args.validation_output),
+        ("val", val, val_groups, None),
         ("test", test, test_groups, args.output),
     ):
         scores = tune_scores if name == "tune" else model.scores(chats, groups)

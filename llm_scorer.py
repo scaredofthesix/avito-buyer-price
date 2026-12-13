@@ -7,6 +7,7 @@ candidates as the other models, saved as per-item logits relative to NONE (NONE 
 """
 
 import argparse
+import gc
 import json
 import math
 import random
@@ -17,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from solution import NONE, VERTICALS, candidate_items, metric, print_metric, read_chats, val_fold, write_predictions
+from solution import NONE, VERTICALS, candidate_items, print_metric, read_chats, val_fold, write_predictions
 
 
 NAMES = {"Goods": "товары", "Transport": "транспорт", "Realty": "недвижимость", "Services": "услуги"}
@@ -391,11 +392,9 @@ def main():
     parser.add_argument("--model", default="Qwen/Qwen3-4B-Instruct-2507")
     parser.add_argument("--adapter", help="existing LoRA adapter (local path or Hugging Face id)")
     parser.add_argument("--run-dir", type=Path, required=True)
-    parser.add_argument("--val-fold", type=int, choices=(0, 1),
+    parser.add_argument("--val-fold", type=int, choices=(0, 1), required=True,
                         help="also train on this half of val.csv; the other half stays out of sample")
-    parser.add_argument("--all-val", action="store_true", help="train on the whole val.csv (final model)")
     parser.add_argument("--skip-train", action="store_true", help="only score with --adapter")
-    parser.add_argument("--predict", nargs="+", default=["val", "test"], choices=("tune", "val", "test"))
     parser.add_argument("--load-4bit", action="store_true")
     parser.add_argument("--max-length", type=int, default=1024)
     parser.add_argument("--token-budget", type=int, default=2048, help="tokens per micro-batch")
@@ -420,11 +419,7 @@ def main():
     test_chats = read_chats(args.data_dir / "test.csv", False)
     if args.limit:
         train_chats, val_chats, test_chats = train_chats[:args.limit], val_chats[:args.limit], test_chats[:args.limit]
-    fitting = list(train_chats)
-    if args.all_val:
-        fitting += val_chats
-    elif args.val_fold is not None:
-        fitting += [chat for chat in val_chats if val_fold(chat.chat_id) == args.val_fold]
+    fitting = train_chats + [chat for chat in val_chats if val_fold(chat.chat_id) == args.val_fold]
 
     saved = args.run_dir / "adapter"
     if not args.skip_train and not args.adapter and (saved / "adapter_config.json").exists():
@@ -441,18 +436,13 @@ def main():
         if checkpoint.exists():
             shutil.rmtree(checkpoint)
         # Training leaves fragmented GPU memory; release it before scoring.
-        import gc
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
     model.eval()
     model.config.use_cache = True
 
-    from solution import tune_fold
-
-    splits = {"tune": [chat for chat in train_chats if tune_fold(chat.chat_id)], "val": val_chats, "test": test_chats}
-    for name in args.predict:
-        chats = splits[name]
+    for name, chats in (("val", val_chats), ("test", test_chats)):
         groups = [candidate_items(chat) for chat in chats]
         logits, started = [], time.time()
         for index, (chat, items) in enumerate(zip(chats, groups)):
@@ -465,11 +455,9 @@ def main():
         np.save(args.run_dir / f"{name}.npy", np.concatenate(logits) if logits else np.empty(0, dtype=np.float32))
         predictions = decode(chats, groups, logits, dict.fromkeys(VERTICALS, 0.5))
         if name == "val":
-            held_out = [i for i, chat in enumerate(chats)
-                        if args.all_val is False and (args.val_fold is None or val_fold(chat.chat_id) != args.val_fold)]
-            if held_out:
-                print_metric("LLM on held-out val, threshold 0.5",
-                             [chats[i] for i in held_out], [predictions[i] for i in held_out])
+            held_out = [i for i, chat in enumerate(chats) if val_fold(chat.chat_id) != args.val_fold]
+            print_metric("LLM on held-out val, threshold 0.5",
+                         [chats[i] for i in held_out], [predictions[i] for i in held_out])
         write_predictions(args.run_dir / f"{name}.csv", chats, predictions)
 
 
