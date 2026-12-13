@@ -92,7 +92,10 @@ def blend(groups, stacked, neural, weights, pool):
         if not items:
             out.append(np.empty(0))
             continue
-        contextual = sum(w * model[index] for w, model in zip(weights[1:], neural)) / max(share, 1e-9)
+        if share > 0:
+            contextual = sum(w * model[index] for w, model in zip(weights[1:], neural)) / share
+        else:
+            contextual = stacked[index]  # stacked scores only, e.g. without neural models
         if pool:
             out.append(pooled_mentions(items, stacked[index], contextual, share))
         else:
